@@ -30,7 +30,7 @@ The service API includes:
 
 - `login($email, $password, $remember = false): bool`: checks the password with Nette Security, rehashes it when needed and stores the authenticated user in the session. Invalid credentials return `false`. The remember option changes session lifetime; it is not a separate remember-me token system.
 - `register($email, $password, $name = ''): ?User`: hashes the password and inserts a user, returning the user or `null`; duplicate email raises `DuplicateEmailException`. Registration uses the host user type when available, so configure user types as part of application provisioning.
-- `loggedIn()`, `getLoggedIn()`, `hasRight()` and `getRights()`: inspect authentication and rights.
+- `loggedIn()`, `getLoggedIn()`, `hasRight()` and `getRights()`: inspect authentication and rights. They follow the current session: when its `usr` entry differs from the one the user was resolved from (another request of a long-lived worker, a sign-out elsewhere), they call `init()` again first.
 - `logout()`: removes the session user and clears the service's current user.
 
 See [`User`](src/Models/User.php) and [`UserType`](src/Models/UserType.php) for individual and inherited rights behavior. Application-specific registration validation, CSRF handling, rate limiting and HTTP endpoints remain application responsibilities.
