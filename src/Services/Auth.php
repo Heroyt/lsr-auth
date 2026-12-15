@@ -30,6 +30,14 @@ class Auth implements AuthInterface
 {
     /** @var T|null */
     protected ?User $loggedIn = null;
+    /**
+     * The session `usr` value {@see $loggedIn} was resolved from; false before the first resolution.
+     *
+     * One instance serves every request of a long-lived worker. A session holding another value belongs to another
+     * request (another user, or signed out), so the user is resolved again from it.
+     */
+    private string|false|null $resolvedFrom = false;
+    private bool $resolving = false;
     /** @var WeakMap<object, AuthLifecycleHookInterface>|null */
     private static ?WeakMap $lifecycleHooks = null;
 
@@ -73,6 +81,7 @@ class Auth implements AuthInterface
         $this->loggedIn = null;
         /** @var string|null $usr */
         $usr = $this->session->get('usr');
+        $this->resolvedFrom = $usr;
         if (isset($usr)) {
             /** @var T|false $user */
             $user = unserialize($usr, ['allowed_classes' => true]);
@@ -91,6 +100,7 @@ class Auth implements AuthInterface
         try {
             $this->session->delete('usr');
             $this->loggedIn = null;
+            $this->resolvedFrom = null;
         } catch (Throwable $exception) {
             $outcome = AuthLifecycleEvent::ERROR;
             $errorType = $exception::class;
@@ -129,13 +139,13 @@ class Auth implements AuthInterface
                 $outcome = AuthLifecycleEvent::INVALID_CREDENTIALS;
                 return false; // Invalid password
             }
-            $this->loggedIn = ($this->userClass)::get($user->id_user);
+            $loggedIn = ($this->userClass)::get($user->id_user);
 
             if ($this->passwords->needsRehash($user->password)) {
-                $this->loggedIn->password = $this->passwords->hash($password);
-                $this->loggedIn->save();
+                $loggedIn->password = $this->passwords->hash($password);
+                $loggedIn->save();
             }
-            $this->session->set('usr', serialize($this->loggedIn));
+            $this->setLoggedIn($loggedIn);
             if ($remember) {
                 $this->session->setParams(
                     time() + (3600 * 24 * 30),
@@ -232,14 +242,14 @@ class Auth implements AuthInterface
     }
 
     public function loggedIn(): bool {
-        return isset($this->loggedIn);
+        return $this->current() !== null;
     }
 
     /**
      * @return T|null
      */
     public function getLoggedIn(): ?User {
-        return $this->loggedIn;
+        return $this->current();
     }
 
     /**
@@ -249,7 +259,8 @@ class Auth implements AuthInterface
      */
     public function setLoggedIn(User $loggedIn): static {
         $this->loggedIn = $loggedIn;
-        $this->session->set('usr', serialize($this->loggedIn));
+        $this->resolvedFrom = serialize($loggedIn);
+        $this->session->set('usr', $this->resolvedFrom);
         return $this;
     }
 
@@ -261,10 +272,11 @@ class Auth implements AuthInterface
      * @return bool
      */
     public function hasRight(string $right): bool {
-        if ( ! isset($this->loggedIn)) {
+        $user = $this->current();
+        if ($user === null) {
             return false;
         }
-        return $this->loggedIn->hasRight($right);
+        return $user->hasRight($right);
     }
 
     /**
@@ -273,9 +285,31 @@ class Auth implements AuthInterface
      * @return string[]
      */
     public function getRights(): array {
-        if ( ! isset($this->loggedIn)) {
+        $user = $this->current();
+        if ($user === null) {
             return [];
         }
-        return $this->loggedIn->getRights();
+        return $user->getRights();
+    }
+
+    /**
+     * The user signed in to the current request's session.
+     *
+     * @return T|null
+     */
+    private function current(): ?User {
+        // A subclass init() may read the user it is resolving; that read must not start another resolution.
+        if (
+            ! $this->resolving
+            && ($this->resolvedFrom === false || $this->session->get('usr') !== $this->resolvedFrom)
+        ) {
+            $this->resolving = true;
+            try {
+                $this->init();
+            } finally {
+                $this->resolving = false;
+            }
+        }
+        return $this->loggedIn;
     }
 }
