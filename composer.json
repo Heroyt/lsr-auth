@@ -1,7 +1,7 @@
 {
   "name": "lsr/auth",
   "license": "MIT",
-  "version": "0.3.14",
+  "version": "0.3.15",
   "description": "Laser framework core - Authentication.",
   "repositories": [
     {
