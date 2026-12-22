@@ -11,6 +11,7 @@ use Lsr\Core\Auth\Lifecycle\AuthLifecycleEvent;
 use Lsr\Core\Auth\Lifecycle\AuthLifecycleHookInterface;
 use Lsr\Core\Auth\Models\User;
 use Lsr\Core\Auth\Models\UserType;
+use Lsr\Core\Auth\RememberMe\RememberMeService;
 use Lsr\Db\DB;
 use Lsr\Interfaces\AuthInterface;
 use Lsr\Interfaces\SessionInterface;
@@ -115,7 +116,9 @@ class Auth implements AuthInterface
      *
      * @param string $email
      * @param string $password
-     * @param bool $remember If true, set the SESSION lifespan to 30 days
+     * @param bool $remember If true, ask the session for a 30 day lifetime ({@see SessionInterface::setParams()}).
+     *                       This is not a persistent login: use {@see RememberMeService}
+     *                       for a remember-me cookie.
      *
      * @return bool If the login was successful
      * @throws ValidationException
@@ -147,9 +150,8 @@ class Auth implements AuthInterface
             }
             $this->setLoggedIn($loggedIn);
             if ($remember) {
-                $this->session->setParams(
-                    time() + (3600 * 24 * 30),
-                ); // 3600 seconds in an hour * 24 hours in a day * 30 days
+                // The session lifetime is a number of seconds (3600 s * 24 h * 30 days), not a timestamp.
+                $this->session->setParams(3600 * 24 * 30);
             }
             $outcome = AuthLifecycleEvent::SUCCESS;
             return true;

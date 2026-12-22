@@ -28,7 +28,7 @@ This package is not a complete login UI or a standalone identity server. Configu
 
 The service API includes:
 
-- `login($email, $password, $remember = false): bool`: checks the password with Nette Security, rehashes it when needed and stores the authenticated user in the session. Invalid credentials return `false`. The remember option changes session lifetime; it is not a separate remember-me token system.
+- `login($email, $password, $remember = false): bool`: checks the password with Nette Security, rehashes it when needed and stores the authenticated user in the session. Invalid credentials return `false`. `$remember` only asks the session for a 30 day lifetime (`SessionInterface::setParams()` in seconds); it is not a persistent login. For a remember-me cookie use the [remember-me service](#remember-me-persistent-login) and call `login()` without `$remember`.
 - `register($email, $password, $name = ''): ?User`: hashes the password and inserts a user, returning the user or `null`; duplicate email raises `DuplicateEmailException`. Registration uses the host user type when available, so configure user types as part of application provisioning.
 - `loggedIn()`, `getLoggedIn()`, `hasRight()` and `getRights()`: inspect authentication and rights. They follow the current session: when its `usr` entry differs from the one the user was resolved from (another request of a long-lived worker, a sign-out elsewhere), they call `init()` again first.
 - `logout()`: removes the session user and clears the service's current user.
@@ -41,6 +41,46 @@ See [`User`](src/Models/User.php) and [`UserType`](src/Models/UserType.php) for 
 
 [`LoggedOut`](src/Middleware/LoggedOut.php) restricts a route to unauthenticated users. Both middleware classes use `DispatchBreakException` redirects rather than returning JSON authentication errors. Configure the exception response factory and an application dispatcher that handles these exceptions. `LoggedIn` expects an `Lsr\Core\Requests\Request`; optional session injection enables flash messages.
 
+## Remember-me (persistent login)
+
+Optional and off by default: nothing in the package uses it until the application builds a `Lsr\Core\Auth\RememberMe\RememberMeService`. It has no HTTP part: the application reads, sets and deletes the cookie and signs the user in. Design: split token with rotation and replay detection (selector/validator, as in Jaspan's "improved persistent login cookie").
+
+- **Cookie value** `selector:validator` (32 + 64 lowercase hex characters). Name, path, `Max-Age`, `HttpOnly`, `Secure` and `SameSite` are the application's choice; recommended `HttpOnly`, `Secure` in production, `SameSite=Lax`, `Max-Age` = `IssuedToken::$expiresAt` / `SignedIn::$cookieExpiresAt` minus now. `CookieJar::set()` accepts `sameSite` since `lsr/core` / `lsr/interfaces` with the `sameSite` parameter.
+- **At rest** only `sha256(validator)` is stored (`validator_hash`), compared with `hash_equals`; `selector` is unique. A copy of the table does not reveal usable cookies. The device label is derived from the User-Agent only ("Safari on macOS"); no IP address is stored.
+- **Rotation on every use.** `consume()` swaps the validator with one atomic `UPDATE ... WHERE selector = ? AND validator_hash = <presented>` (compare-and-swap in `RememberTokenStore::rotate()`), safe across RoadRunner workers; only the request that wins gets a new cookie (`SignedIn::$cookieValue`). A parallel request that still carries the previous validator within the **grace window (60 s)** is signed in without a cookie (`SignedIn::$cookieValue === null`): leave the browser's cookie alone.
+- **Theft detection.** A known selector with a validator that is neither the current nor the in-grace previous one returns `Replayed`: **all** tokens of that user are deleted and a PSR-3 warning is logged (`user`, `selector`, `revoked` plus your `$logContext`, e.g. the IP; never a validator). Delete the cookie and tell the user on the next login. Unknown, malformed or expired cookies return `Invalid`: delete the cookie.
+- **Lifetimes** (`RememberMeConfig`): 30 days idle (slides on every rotation) and 90 days absolute since creation (a rotation never extends past it), grace 60 s. Expired rows are deleted when presented and by `purgeExpired()`.
+
+```php
+$service = new RememberMeService(
+    new DatabaseRememberTokenStore(),               // table 'user_tokens', main lsr/db connection
+    new RememberMeConfig(),                         // 30 d idle, 90 d absolute, 60 s grace
+    $logger,                                        // PSR-3, receives the replay warning
+);
+
+// Login with the "remember me" box ticked (call Auth::login() WITHOUT $remember):
+$token = $service->issue($user->id, $request->getHeaderLine('User-Agent'));
+// set cookie "rememberme" = $token->cookieValue until $token->expiresAt
+
+// A request without a signed-in user:
+$result = $service->consume($cookies['rememberme'], ['ip' => $ip]);
+match (true) {
+    $result instanceof SignedIn => /* load user $result->userId, sign in; if $result->cookieValue !== null set the cookie */,
+    default                     => /* Replayed or Invalid: delete the cookie (Replayed: also flash a notice) */,
+};
+
+$service->revoke($cookieValue);                      // logout of this device
+$service->revokeAll($userId);                        // log out everywhere, password change or reset
+$service->revokeAll($userId, RememberMeService::selectorFromCookie($cookieValue)); // ... keep this device
+$service->devices($userId);                          // list of RememberDevice (selector, label, created, last used, expires)
+$service->revokeDevice($userId, $selector);          // revoke one device of that user
+$service->purgeExpired();                            // scheduled job, daily
+```
+
+Apps with their own persistence implement `RememberTokenStore` (`rotate()` must be one atomic compare-and-swap). Optional `Psr\Clock\ClockInterface` and an `AuthLifecycleHookInterface` can be passed to the service; the hook sees `remember_issue`, `remember_consume` (outcomes `rotated`, `grace`, `replayed`, `expired`, `invalid`) and `remember_revoke`.
+
+Table: [migrations.remember-me.neon](migrations.remember-me.neon) (not loaded by the package, copy it into the application's migrations). Columns: `id_token`, `id_user` (FK, cascade), `selector char(32) UNIQUE`, `validator_hash char(64)`, `prev_validator_hash char(64) NULL`, `rotated_at`, `created_at`, `last_used_at`, `expire` (all UTC `datetime`, written by PHP), `label varchar(255)`. The table name is the store's first constructor argument. An existing `user_tokens(token, validator)` table with bcrypt validators is not compatible: drop or truncate it when switching (everybody signs in once again).
+
 ## Development
 
 CI runs on PHP 8.4 and 8.5. Install development dependencies and run the same three checks locally:
@@ -52,7 +92,7 @@ vendor/bin/phpstan analyse --no-progress
 vendor/bin/phpunit --no-coverage
 ```
 
-[`phpunit.xml`](phpunit.xml) loads the lifecycle, middleware and user-type rights regression tests. Lifecycle and middleware tests use test doubles; rights tests use an in-memory SQLite database through `pdo_sqlite`. No external services are needed. The development dependency on `lsr/core` supplies framework types for [`phpstan.neon`](phpstan.neon), without requiring a sibling checkout.
+[`phpunit.xml`](phpunit.xml) loads the lifecycle, middleware, login and user-type rights regression tests and the remember-me tests. Lifecycle and middleware tests use test doubles; rights, login and remember-me tests use an in-memory SQLite database through `pdo_sqlite`. No external services are needed. The development dependency on `lsr/core` supplies framework types for [`phpstan.neon`](phpstan.neon), without requiring a sibling checkout.
 
 Run `composer cs` to check PHP coding style and `composer cs:fix` (or `composer cbf`) to apply fixes with PHP CS Fixer. The rules and source paths are defined in [.php-cs-fixer.php](.php-cs-fixer.php).
 
