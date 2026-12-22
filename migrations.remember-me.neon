@@ -1,0 +1,41 @@
+# Optional: table of the remember-me tokens (Lsr\Core\Auth\RememberMe\DatabaseRememberTokenStore).
+# Not loaded by the package; copy it into the application's migrations (the table name is configurable on the store).
+# All times are UTC, written by PHP. `selector` is the unique cookie half that identifies a device; only the sha256 of the
+# validator is stored.
+tables:
+	user_tokens:
+		order: 2
+		definition: '''
+		(
+			`id_token` int(11) unsigned NOT NULL AUTO_INCREMENT,
+			`id_user` int(11) unsigned NOT NULL,
+			`selector` char(32) NOT NULL,
+			`validator_hash` char(64) NOT NULL,
+			`prev_validator_hash` char(64) DEFAULT NULL,
+			`rotated_at` datetime DEFAULT NULL,
+			`created_at` datetime NOT NULL,
+			`last_used_at` datetime NOT NULL,
+			`expire` datetime NOT NULL,
+			`label` varchar(255) NOT NULL DEFAULT '',
+			PRIMARY KEY (`id_token`),
+			UNIQUE KEY `selector` (`selector`),
+			KEY `id_user` (`id_user`),
+			KEY `expire` (`expire`),
+			CONSTRAINT `user_tokens_ibfk_1` FOREIGN KEY (`id_user`) REFERENCES `users` (`id_user`) ON DELETE CASCADE ON UPDATE CASCADE
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+		'''
+		indexes:
+			-
+				name: 'selector'
+				columns: ['selector']
+				unique: true
+			-
+				name: 'expire'
+				columns: ['expire']
+		foreignKeys:
+			-
+				column: id_user
+				refTable: Lsr\Core\Auth\Models\User
+				refColumn: id_user
+				onUpdate: 'CASCADE'
+				onDelete: 'CASCADE'
